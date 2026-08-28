@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const app = express();
+// Use the port provided by the environment (like Render/Heroku) or 8080
 const PORT = process.env.PORT || 8080;
 
 app.use(cors());
@@ -9,58 +10,94 @@ app.use(express.json());
 // Queue of waiting players
 let queue = [];
 
+// NEW: Add a GET handler so you don't see "Cannot GET" in the browser
+app.get('/matchmaking', (req, res) => {
+    res.send('Matchmaking server is active. Please use the FIFA app to search for opponents.');
+});
+
 app.post('/matchmaking', (req, res) => {
     const playerData = req.body;
-    console.log('📥 Matchmaking request from player:', playerData.playerId || 'unknown');
+    const playerId = playerData.playerId || `Player_${Math.floor(Math.random() * 1000)}`;
+    
+    console.log(`📥 Request from ${playerId} (Team: ${playerData.homeTeam})`);
 
-    // Add player to queue
-    queue.push({ data: playerData, res: res });
+    // If we have someone waiting, match them immediately
+    if (queue.length > 0) {
+        const opponent = queue.shift();
+        
+        // Clear the opponent's timeout so it doesn't fire later
+        clearTimeout(opponent.timeout);
 
-    // If we have at least 2 players, match them
-    if (queue.length >= 2) {
-        const p1 = queue.shift();
-        const p2 = queue.shift();
+        console.log(`✅ MATCH: ${playerId} vs ${opponent.id}`);
 
-        // Send opponent data to each player
-        p1.res.json({
+        // Send data to the player who just arrived (req/res)
+        res.json({
             matchFound: true,
             opponent: {
-                homeTeam: p2.data.homeTeam,
-                homeSquad: p2.data.homeSquad,
-                playerId: p2.data.playerId
+                homeTeam: opponent.data.homeTeam,
+                homeSquad: opponent.data.homeSquad,
+                playerId: opponent.id
+            },
+            home: { // Optional: echoing back their own data for validation
+                homeTeam: playerData.homeTeam,
+                homeSquad: playerData.homeSquad
             }
         });
 
-        p2.res.json({
+        // Send data to the player who was waiting (opponent.res)
+        opponent.res.json({
             matchFound: true,
             opponent: {
-                homeTeam: p1.data.homeTeam,
-                homeSquad: p1.data.homeSquad,
-                playerId: p1.data.playerId
+                homeTeam: playerData.homeTeam,
+                homeSquad: playerData.homeSquad,
+                playerId: playerId
+            },
+            home: {
+                homeTeam: opponent.data.homeTeam,
+                homeSquad: opponent.data.homeSquad
             }
         });
-
-        console.log('✅ Matched players:', p1.data.playerId, 'and', p2.data.playerId);
         return;
     }
 
-    // Wait for opponent (timeout after 30 seconds)
-    const timeout = setTimeout(() => {
-        res.json({
-            matchFound: false,
-            message: 'No opponent found. Please try again.'
-        });
-        const index = queue.findIndex(p => p.res === res);
-        if (index > -1) queue.splice(index, 1);
+    // No one is waiting, so this player joins the queue
+    const playerContext = {
+        id: playerId,
+        data: playerData,
+        res: res,
+        timeout: null
+    };
+
+    // Set a timeout to remove them from the queue if no one joins
+    playerContext.timeout = setTimeout(() => {
+        const index = queue.indexOf(playerContext);
+        if (index > -1) {
+            queue.splice(index, 1);
+            console.log(`⏰ Timeout for ${playerId}`);
+            res.json({
+                matchFound: false,
+                message: 'No opponent found within 30 seconds.'
+            });
+        }
     }, 30000);
 
-    res.on('close', () => clearTimeout(timeout));
+    queue.push(playerContext);
+
+    // If the connection closes (player leaves), remove them from queue
+    res.on('close', () => {
+        const index = queue.indexOf(playerContext);
+        if (index > -1) {
+            clearTimeout(playerContext.timeout);
+            queue.splice(index, 1);
+            console.log(`❌ ${playerId} disconnected`);
+        }
+    });
 });
 
 app.get('/', (req, res) => {
-    res.send('Matchmaking server is running. Use POST /matchmaking');
+    res.send('FIFA Matchmaking Server is running.');
 });
 
-app.listen(PORT, () => {
-    console.log(`🚀 Matchmaking server running on port ${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🚀 Server running on port ${PORT}`);
 });
